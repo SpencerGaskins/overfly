@@ -68,9 +68,8 @@
   background: #0a0e1a;
 }
 
-/* Shrink map tile attribution — CARTO's ToS requires the credit stay
-   visible, but it doesn't need to be full-size. Revisit once we move to
-   a tile provider that doesn't require visible attribution. */
+/* Shrink map tile attribution. Esri's terms require the credit to stay
+   visible, but it doesn't need to be full-size. */
 .fv-map .leaflet-control-attribution {
   font-size: 0.6rem;
   padding: 1px 4px;

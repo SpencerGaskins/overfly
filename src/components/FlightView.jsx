@@ -428,10 +428,11 @@ export default function FlightView({ flight, prefetchResult, onExit }) {
           zoomControl={false}
         >
           <TileLayer
-            url="https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png"
-            attribution='&copy; <a href="https://carto.com/">CARTO</a>'
-            // Drop the "Leaflet |" prefix — CARTO's ToS requires their own
-            // credit to stay visible, but the Leaflet branding is optional.
+            url="https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer/tile/{z}/{y}/{x}"
+            attribution='Tiles &copy; <a href="https://www.esri.com/">Esri</a>, DeLorme, NAVTEQ'
+            maxNativeZoom={16}
+            // Drop the "Leaflet |" prefix. Esri's credit must stay visible,
+            // but the Leaflet branding is optional.
             prefix={false}
           />
           <MapFollower position={position} />

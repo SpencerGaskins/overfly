@@ -275,12 +275,7 @@ app bugs, and are not on this list.
 
 ## v2 — Map Provider
 
-- [ ] **Move off free CARTO tiles** — current setup (CARTO `dark_all` free tier)
-  requires visible attribution per ToS (shrunk via CSS + `prefix={false}` on
-  2026-07-13, confirmed working, but attribution itself can't be removed on the free
-  tier). User's call: at v2, evaluate a better map provider and/or a paid tier that
-  doesn't require visible attribution. Not urgent — current shrunk attribution is an
-  acceptable interim state.
+- [ ] **Evaluate a paid/branded map provider** (basemap moved from free CARTO tiles to keyless Esri World Dark Gray Base on 2026-08, after CARTO began returning watermarked 'API KEY REQUIRED' tiles without a key). Esri attribution must stay visible (shrunk via CSS + `prefix={false}`). At v2, evaluate a better map provider and/or a paid tier. Not urgent; the keyless Esri basemap is an acceptable interim state.
 
 ## MOST CRITICAL — Guide fabricated entire false history for a real place (2026-07-13)
 

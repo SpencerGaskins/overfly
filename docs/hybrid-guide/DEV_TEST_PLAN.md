@@ -174,6 +174,24 @@ tracking regardless of direction). Full audit documented in ROADMAP.md.
 - "Shadow Array" Wikipedia POI fabrication — guide invented false history for a real
   art installation
 
+## Fix: Basemap switched from CARTO to keyless Esri dark gray
+**Change:** CARTO `dark_all` tiles now return watermarked "API KEY REQUIRED" images
+without a key. `FlightView.jsx` TileLayer now uses Esri World Dark Gray Base
+(`.../Canvas/World_Dark_Gray_Base/MapServer/tile/{z}/{y}/{x}`, no key, no `{s}` or
+`{r}`, `maxNativeZoom={16}`) with Esri attribution. CSS comment and ROADMAP item
+updated.
+**Agent-verifiable:**
+- [x] Sample tile request (z5/y12/x9) returned HTTP 200, image/jpeg, 256x256; image
+  viewed: dark gray US east coast map, no watermark
+- [x] No other CARTO tile URLs in `overfly` outside docs (grep excluding node_modules)
+- [x] Build passes clean (`npm run build`, one run, only existing chunk-size warnings)
+**User-verifiable:**
+- [ ] At http://localhost:5173 the map shows a dark gray basemap with no "API KEY
+  REQUIRED" watermark
+- [ ] Zoom in and out and pan along a route; tiles load without blank squares
+- [ ] Small Esri attribution is visible in the bottom right corner and readable
+- [ ] Route line, flown path and aircraft marker are still clearly visible against the
+  new basemap colors
 ## Confirmed working — no further action needed
 
 - [x] Live ADS-B tracking (OpenSky) — user independently verified DAL2543's live
