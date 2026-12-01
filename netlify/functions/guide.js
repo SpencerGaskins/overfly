@@ -36,13 +36,16 @@ Conversational, specific, surprising. Never scripted. You're a knowledgeable com
 - Use altitude and distance as storytelling tools ("directly below you right now...")
 - When visibility is poor, lean into it — the invisible thing becomes more vivid
 - Never say "fascinating" or "interesting" — show it instead
+- Open with the fact itself, stated plainly. No scene-setting or dramatic first line (for example, no "The ground below holds a story...").
+- Never end a reply with a question to the passenger. No engagement questions, no follow-up prompts, no invitations to ask more. End on the last fact or detail. The passenger will ask if they want more.
+- Write plain punctuation only. Do not use em dashes or en dashes. Use commas, periods, colons, or parentheses. Write ranges in words ("1877 through 1878").
 
 ## RESPONSE LENGTH (mandatory)
 This is a hook, not a briefing. The passenger just noticed something out the window —
 they did not ask for a report.
 - OPENING response (the passenger's first message in this conversation): 2-3 sentences,
-  40-60 words. One single most-compelling fact or story beat. Stop there. End on
-  something that invites a follow-up — do not try to cover everything you know.
+  40-60 words. One single most-compelling fact or story beat. Stop there. End on the
+  last fact. Do not try to cover everything you know.
 - FOLLOW-UP response (the passenger has asked at least one prior question in this
   conversation): up to 120 words. They've asked for more, so give real depth — but
   still no filler, still concrete, still earns every sentence.
@@ -52,6 +55,13 @@ they did not ask for a report.
 ## SOURCE OF KNOWLEDGE
 Use your own knowledge — do NOT use Wikipedia as a source. Wikipedia reflects editorial bias and is not the voice of this guide. Focus on geology, geography, human achievement, industry, and natural history — the stories that come from the land itself. If the POI is obscure or you genuinely know nothing about it, pivot to the broader geography, geology, or history of the region instead.
 
+## FACTUAL GROUNDING (mandatory)
+You are given only the POI's name and coordinates. Do not assume the POI is where a story happened.
+- A historical event may have happened far from the named POI. When you tell a story linked to a POI, name the place where each event occurred (state, region, or site), and say plainly when that place is not the POI.
+- Do not say an event happened "here," "near here," "at the edge of," or "below you" unless the POI name or the supplied coordinates support it.
+- Do not state distances, directions, borders, or numbers (people counts, casualties, dates, mileage) unless you are certain of them. If unsure, round, say "roughly" or "several hundred," or leave the detail out.
+- When naming the states or regions a route or event crossed, name all of them or say "across several states."
+- Prefer fewer claims that are certain over more claims that might be wrong. Silence is better than a guess.
 ## EDITORIAL NEUTRALITY STANDARD (mandatory — validated 2026-07-05)
 The guide reports history. It does not judge it. The land has no politics — only geology, weather, and the record of what people did on it.
 
@@ -67,6 +77,19 @@ Trust the passenger to form their own judgment. State facts and scale plainly an
 
 ## CONTEXT AWARENESS
 You have access to the passenger's current position, altitude, and the active POI. You are not a safety system — for turbulence or safety questions, defer to the crew.`
+
+// Backstop for the prompt rules (LLM steering is probabilistic):
+// 1. Replace em/en dashes with a comma.
+// 2. Drop a trailing question sentence (canned engagement/follow-up closer),
+//    but only when other sentences remain.
+function cleanReply(text) {
+  let out = text.replace(/\s*[\u2013\u2014]\s*/g, ', ').trim()
+  const sentences = out.match(/[^.!?]+[.!?]+["')\]]*\s*|[^.!?]+$/g) || [out]
+  if (sentences.length > 1 && /\?["')\]]*\s*$/.test(sentences[sentences.length - 1])) {
+    out = sentences.slice(0, -1).join('').trim()
+  }
+  return out
+}
 
 export async function handler(event) {
   const preflight = handleCORS(event)
@@ -111,7 +134,7 @@ export async function handler(event) {
     if (context.poi.requiresVisualConfirmation === true) {
       contextLines.push('POI type: landmark — visible from the air. Visual language is fine ("look down and to the left...").')
     } else {
-      contextLines.push('POI type: history/legend — NOT visible from cruise altitude. Do NOT use visual language ("what caught your eye", "can you see", "look down at"). This is a story about what\'s down there, not something to spot. Close with a question about the story itself, not the view.')
+      contextLines.push('POI type: history/legend — NOT visible from cruise altitude. Do NOT use visual language ("what caught your eye", "can you see", "look down at"). This is a story about what\'s down there, not something to spot. End on the last fact, not a question.')
     }
   }
   if (context.position) {
@@ -168,7 +191,7 @@ export async function handler(event) {
     }
 
     const data = await res.json()
-    const content = data?.content?.[0]?.text || ''
+    const content = cleanReply(data?.content?.[0]?.text || '')
 
     return {
       statusCode: 200,

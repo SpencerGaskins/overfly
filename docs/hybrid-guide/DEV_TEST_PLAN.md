@@ -192,6 +192,27 @@ updated.
 - [ ] Small Esri attribution is visible in the bottom right corner and readable
 - [ ] Route line, flown path and aircraft marker are still clearly visible against the
   new basemap colors
+## Fix: Guide verbiage (closing questions, dashes, location grounding) - 2026-07-14
+**Change:** `guide.js` prompt: removed "end on something that invites a follow-up" and the
+history/legend context line "Close with a question"; added VOICE rules (no dramatic
+opener, no closing question, no em/en dashes) and a FACTUAL GROUNDING section (name where
+events happened, no unsupported location relationships, distances or counts). Added
+`cleanReply()` backstop: replaces em/en dashes with commas and drops a trailing question
+sentence. Cause of the Nez Perce error: the model got only the POI name and coordinates
+and nothing told it not to assert where events happened.
+**Agent-verifiable:**
+- [x] Build passes clean (`npm run build`, one run, only existing chunk-size warning)
+- [x] Live call, "Tell me about Nez Perce National Forest." via localhost:8888: no
+  em/en dash, no closing question, no claim that surrender occurred near the forest
+  (reply says the chase ended 40 miles from the Canadian border). See
+  `.agents/tasks/guide-verbiage/report.md`.
+**User-verifiable:**
+- [ ] Open several POIs (history/legend and landmark) and read every reply ending: no
+  question, no invitation to ask more
+- [ ] Confirm replies open with the fact, not a dramatic scene-setting line
+- [ ] Spot-check facts and numbers in 3 or more replies about historical POIs
+- [ ] Re-run the editorial neutrality spot-read (prompt was edited, spec requires it)
+---
 ## Confirmed working — no further action needed
 
 - [x] Live ADS-B tracking (OpenSky) — user independently verified DAL2543's live
