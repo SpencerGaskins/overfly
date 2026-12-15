@@ -737,6 +737,14 @@ accepting terms on the actual subscription (registering the portal account itsel
 - IFE (In-Flight Entertainment) integration
 - Boarding pass / PNR lookup for automatic flight detection
 
+## Next Session: On-Device Readiness (from POI facts design, 2026-12-01)
+Both items gate decisions in `docs/poi-facts/design.md`. Neither blocks the facts pipeline slice.
+- [ ] Measure the on-device (Gemma) fabrication rate on the parity fixtures (a POI, a facts
+  list and a question, checked by the same grounding and neutrality checks as the cloud
+  model). Gates O2: until measured, no on-device text for POIs without facts.
+- [ ] Investigate lock-screen, sleep and resume behavior: saved state, position-gap
+  handling after resume, wake lock, and turbulence alerts while the phone is locked.
+  Gates O1: the app packaging decision (PWA, wrapped web app or native) waits on this.
 ## Backlog (No timeline)
 
 - DEN→SEA route content (westbound seed set)
