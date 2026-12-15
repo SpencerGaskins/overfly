@@ -212,6 +212,33 @@ and nothing told it not to assert where events happened.
 - [ ] Confirm replies open with the fact, not a dramatic scene-setting line
 - [ ] Spot-check facts and numbers in 3 or more replies about historical POIs
 - [ ] Re-run the editorial neutrality spot-read (prompt was edited, spec requires it)
+
+## Fix: Guide fabricated names, dates and origin stories (Dixie Airport) - 2026-07-14
+**Change:** `guide.js` prompt: added a NO INVENTED SPECIFICS section (no people, dates,
+founding stories, status claims, speculation, "always" or "the sort of place" character
+claims, or uncertain figures and names unless supplied as verified facts), a "Verified
+facts: none supplied" THIN-DATA MODE context line (terrain-only replies, broad region
+when the state is uncertain), temperature 0.3, and a cleanReply filter for sentences that
+treat the name as a clue or characterize a place by its past. Cause: the model received
+only title and coordinates and was told to share "one compelling fact", so it invented a
+story to fill the gap.
+**Agent-verifiable:**
+- [x] Build passes clean (`npm run build`, one run, only existing chunk-size warning)
+- [x] Live calls via localhost:8888 (opening plus a "who started it and when" follow-up)
+  for Dixie Airport, Johnson Creek Airport, Sawtooth National Forest, Bodie State
+  Historic Park, Bannock Ghost Town, Cavanaugh Bay Airport: no invented person, year,
+  founding story or status claim, no closing question, no em/en dash. Dixie follow-up
+  no longer says "always" or "the sort of place". Before the fix about 12 of 12 replies
+  had invented specifics. See `.agents/tasks/guide-fabrication/report.md`.
+**User-verifiable:**
+- [ ] Open Dixie Airport and several other small facilities: replies describe terrain,
+  with no names, years or origin stories
+- [ ] Spot-check regional claims (state, range, river) in 3 or more replies; the model
+  can still misplace a POI (tracked residual: Bannock was once placed in Idaho instead
+  of Montana)
+- [ ] Confirm the shorter, plainer replies still feel right for the guide tone
+- [ ] Re-run the editorial neutrality spot-read on historically sensitive POIs (prompt
+  edited, spec requires it; not yet done, open decision c)
 ---
 ## Confirmed working — no further action needed
 
