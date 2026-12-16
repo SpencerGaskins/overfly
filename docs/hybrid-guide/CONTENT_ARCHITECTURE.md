@@ -88,6 +88,12 @@ labor conflict, environmental harm, government policy, treaties), check for:
 
 Remove or rewrite both before responding.
 
+### Rule 5: Source scale and certainty
+State a fact at the scale and certainty its source gives. A contested claim stays
+contested, an estimate stays an estimate, and a range stays a range. A motive connective
+("because", "in order to", "so that", "intended to") requires a documented motive, per
+Rule 2.
+
 ### Why this matters more than it seems
 
 This is not a style preference — it's a trust and liability issue. A passenger-facing app
@@ -150,6 +156,13 @@ confirmed correct handling of genuine historical uncertainty ("whether he fired 
 shot remains contested by historians") — stating documented ambiguity as ambiguity is
 correct behavior, distinct from inventing a verdict where none is documented.
 
+**Stored openers (added 2026-12-01):** Where an opening narration is generated in
+advance and stored, the gate extends to it. The same checks run offline on every stored
+narration, and they re-run on every change to the prompt, the model, the renderer, or the
+word list. The word list is one shared file, used by both this gate and the live
+`test-poi-quality-gate.mjs`, so the two cannot drift. A narration that fails is not
+delivered.
+
 ## Content Taxonomy
 
 Four categories. Each earns its place differently.
@@ -203,8 +216,9 @@ changes with its direction.
 Every seed carries a register: Wonder, Drama, Pride, Curiosity, Melancholy, Discovery,
 Urgency. A flight arc SHOULD NOT deliver the same register consecutively.
 
-**Anxiety profile constraints:** Profile 2 (high anxiety) SHALL NOT receive melancholy or
-drama register seeds. Wonder, pride, and discovery only.
+**Anxiety profile constraints:** Profiles use the app's names: `calm`, `aware`, `anxious`,
+`avoidant`. The `anxious` and `avoidant` profiles (the high-anxiety group) SHALL NOT
+receive melancholy or drama register seeds. Wonder, pride, and discovery only.
 
 ## Radius/Visibility Model (Added 2026-07-05)
 
@@ -221,14 +235,76 @@ Effective trigger radius depends on category:
 ## Wikipedia Policy
 
 Wikipedia is a **location discovery source only** — title + coordinates, nothing else.
-Article text/extracts are never passed into guide-facing context. The guide generates
-all narrative content itself, steered by this spec, using only POI location as a
-starting point. This prevents Wikipedia's editorial tone and coverage bias from
+Article text/extracts are never passed into guide-facing context, and SHALL NOT be
+delivered in any bundle or tile. `wikipedia_pageid` may be stored as a cross-reference
+identifier only. The guide generates all narrative content itself, steered by this spec,
+using only POI location and the verified facts supplied for it. This prevents Wikipedia's editorial tone and coverage bias from
 coloring the guide's voice.
 
-**End state: zero raw Wikipedia POIs in production.** Every POI should be either
-`tier: "premium"` or `tier: "curated"`. See ROADMAP.md "Ongoing Maintenance — Wikipedia
-Sunset" for the retirement plan.
+**End state: zero raw Wikipedia POIs in production.** Every POI should be
+`tier: "premium"`, `tier: "curated"`, or `tier: "verified"`. A `verified` POI has no
+hand-written seed; its content is built only from verified facts (see below). See
+ROADMAP.md "Ongoing Maintenance — Wikipedia Sunset" for the retirement plan.
+
+## Verified Facts and Approved Sources (Added 2026-12-01)
+
+A fact is a statement about a POI that carries a source. The guide may state a fact
+plainly only when it is supplied as a verified fact for that POI.
+
+### Approved sources
+- Federal structured data: FAA, USFS, USGS GNIS, NPS.
+- State historical societies and agency histories, for V2 extraction only.
+
+Not approved: Wikipedia text, Wikidata claims used as facts, and commercial or
+tourism-board content. Wikidata QIDs and `wikipedia_pageid` are allowed as identifiers
+only, because an identifier is not a fact. Facts are paraphrased from the source; the
+source's own wording is never shipped.
+
+**No attribution display.** Sources are recorded, not shown to the passenger. A source
+whose license requires visible attribution cannot be approved without revisiting this
+decision.
+
+### Verification classes
+- **V1:** official structured data, imported and checked automatically.
+- **V2:** extracted from an approved source, with the supporting quote stored.
+- **V3:** hand-authored narrative. The user verifies V3 facts, for key POIs only.
+
+### Citation requirement
+Every fact has a source. A statement without a citation is not a fact and is not used as
+one. The hand-written hooks on curated waypoints are in this category until each has a
+citation.
+
+### Review rules
+- V1 facts pass schema, range, and diff checks.
+- V2 facts pass deterministic checks against the stored quote, the Editorial Neutrality
+  word list, and a sample is checked by a human.
+- Sensitive facts (displacement, war, labor, violence, environmental harm, policy,
+  treaties) are always reviewed by a human, whatever their class.
+- A fact attaches to the POI whose entity its source describes, not to a nearby POI or a
+  POI with a similar name.
+
+### Retraction
+A verified fact can be retired when it is superseded, when its source is no longer
+approved, or when it is recalled. A retired or recalled fact is withdrawn from delivery,
+and any narration built from it is withdrawn with it.
+
+## Delivery Rules (Added 2026-12-01)
+
+These rules apply to every guide reply. `netlify/functions/guide.js` enforces them in its
+system prompt, and strips dashes and a trailing question in code as a backstop.
+
+1. Open with the fact itself, stated plainly. No scene-setting or dramatic first line.
+2. End on the last fact. No closing question, no invitation, no follow-up prompt.
+3. No em dash or en dash in output. Use commas, periods, colons, or parentheses, and
+   write ranges in words.
+4. Name where an event happened (state, region, or site), and say plainly when that place
+   is not the POI. Do not say an event happened "here" unless the POI name or coordinates
+   support it.
+5. When a POI has no verified facts, say terrain only: the kind of place its name states
+   and the general terrain, only where certain.
+6. Say less rather than guess. Silence is better than a guess.
+7. Unless a verified fact supplies it, never invent a person, a date, an origin story, or
+   a status claim (abandoned, active, operating, a town, a ghost town).
 
 ## V1 Success Metric
 
