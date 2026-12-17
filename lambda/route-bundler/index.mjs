@@ -18,7 +18,7 @@
  *   built_at:       "2026-04-30T04:00:00Z",
  *   route:          [[lat,lon], ...],
  *   waypoints:      [...],          // curated, hooks resolved
- *   wikipedia_pois: [...],          // filtered, with extracts
+ *   wikipedia_pois: [...],          // filtered, no extracts (D6)
  *   meta: {
  *     waypoint_count: 13,
  *     wiki_count:     87,
@@ -30,6 +30,7 @@
 import { S3Client, PutObjectCommand, GetObjectCommand } from '@aws-sdk/client-s3'
 import { createClient } from '@supabase/supabase-js'
 import { CORRIDORS } from './corridors.mjs'
+import { toBundleWikiPOI } from './bundleShape.mjs'
 import {
   queryWikipediaBBox,
   getWikipediaSummary,
@@ -86,7 +87,9 @@ async function buildBundle(corridor) {
     built_at:       builtAt,
     route:          corridor.route,
     waypoints:      resolvedWaypoints,
-    wikipedia_pois: wikiPOIs,
+    // D6: Wikipedia extracts are not delivered. wikiPOIs still carries them so the Supabase
+    // cache write (cacheWikipediaPOIs) is unchanged; only the delivered bundle drops them.
+    wikipedia_pois: wikiPOIs.map(toBundleWikiPOI),
     meta: {
       waypoint_count:  resolvedWaypoints.length,
       wiki_count:      wikiPOIs.length,

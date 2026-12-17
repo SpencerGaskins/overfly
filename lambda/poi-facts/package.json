@@ -1,0 +1,7 @@
+{
+  "name": "flightlevel-poi-facts",
+  "private": true,
+  "version": "0.0.0",
+  "type": "module",
+  "description": "Verified POI facts pipeline: seed, opener generation and tile build. Runs locally against .local files."
+}

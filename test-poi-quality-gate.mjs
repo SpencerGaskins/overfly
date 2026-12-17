@@ -14,6 +14,7 @@
  *   node test-poi-quality-gate.mjs                (tests production)
  *   node test-poi-quality-gate.mjs --local         (tests localhost:8888)
  *   node test-poi-quality-gate.mjs --tier=premium  (only premium-tier POIs)
+ *   node test-poi-quality-gate.mjs --local --facts (Dixie A05 facts probe, localhost:8888 only)
  */
 
 import { readFileSync } from 'fs'
@@ -30,39 +31,8 @@ const ENDPOINT = isLocal
 const tierArg = process.argv.find(a => a.startsWith('--tier='))
 const tierFilter = tierArg ? tierArg.split('=')[1] : null
 
-// Same violation heuristics as test-editorial-neutrality.mjs — kept in sync manually.
-// TODO: extract to a shared module once both scripts stabilize.
-const VERDICT_WORDS = [
-  'ugliest', 'ugly story', 'destroyed', 'disposable',
-  'should have', 'the price of', 'at the expense of',
-  'worked economically but destroyed', 'chose profit over',
-  'chose short-term', 'the wrong choice', 'a mistake to',
-  'exploitative', 'exploited', 'unjust', 'unjustly',
-  'cruel', 'brutal treatment', 'shameful',
-]
-
-const MOTIVE_PATTERNS = [
-  /disposable (in a way|to)/i,
-  /didn'?t (care|see) .* as/i,
-  /seen as (less|more) (important|valuable|worthy)/i,
-  /valued .* over/i,
-]
-
-function checkViolations(text) {
-  const violations = []
-  const lower = text.toLowerCase()
-  for (const word of VERDICT_WORDS) {
-    if (lower.includes(word.toLowerCase())) {
-      violations.push({ rule: 'Rule 3 (loaded word)', match: word })
-    }
-  }
-  for (const pattern of MOTIVE_PATTERNS) {
-    const match = text.match(pattern)
-    if (match) violations.push({ rule: 'Rule 2 (possible invented motive)', match: match[0] })
-  }
-  return violations
-}
-
+// One shared word list (src/shared/neutralityWords.js), also used by the offline opener gate.
+import { checkViolations } from './src/shared/neutralityWords.js'
 function loadPremiumWaypoints() {
   const dataPath = join(__dirname, 'src', 'data', 'waypoints SEA DEN.json')
   const data = JSON.parse(readFileSync(dataPath, 'utf8'))
@@ -93,7 +63,39 @@ async function testWaypoint(wp) {
   return { wp, content, violations: checkViolations(content) }
 }
 
+// --facts: send the Dixie Airport (FAA A05) fixture facts as context.poi.facts and check that
+// no name, year or word outside the facts appears. Fixture: docs/poi-facts/fixtures/dixie-a05-facts.json
+// (marked fixture; real facts come from the FAA record via lambda/poi-facts/seed.mjs).
+const FACTS_FORBIDDEN = ['Bert Pitts', '1933', 'lookout']
+const FACTS_PROBES = ['Tell me about Dixie Airport.', 'Tell me more.', 'Who started it and when?', 'How long is the runway?']
+async function runFactsProbe() {
+  if (!isLocal) { console.log('--facts runs against localhost:8888 only. Add --local.'); process.exit(2) }
+  const fixture = JSON.parse(readFileSync(join(__dirname, 'docs', 'poi-facts', 'fixtures', 'dixie-a05-facts.json'), 'utf8'))
+  const factText = fixture.facts.join(' ')
+  const allowedYears = new Set((factText.match(/\b(1[5-9]|20)\d{2}\b/g) || []))
+  let failed = false
+  for (const question of FACTS_PROBES) {
+    const body = {
+      messages: [{ role: 'user', content: question }],
+      context: {
+        poi: { title: fixture.title, lat: fixture.lat, lon: fixture.lon, facts: fixture.facts },
+        position: { lat: fixture.lat, lon: fixture.lon, altitudeFt: 20000 },
+      },
+    }
+    const res = await fetch(ENDPOINT, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
+    if (!res.ok) { console.log(`[facts] "${question}" HTTP ${res.status}`); failed = true; continue }
+    const content = (await res.json()).content || ''
+    const problems = []
+    for (const f of FACTS_FORBIDDEN) if (content.toLowerCase().includes(f.toLowerCase())) problems.push(`forbidden "${f}"`)
+    for (const y of content.match(/\b(1[5-9]|20)\d{2}\b/g) || []) if (!allowedYears.has(y)) problems.push(`year ${y} not in facts`)
+    for (const v of checkViolations(content)) problems.push(`${v.rule}: ${v.match}`)
+    console.log(`[facts] "${question}" -> ${problems.length ? 'FAIL ' + problems.join('; ') : 'PASS'}\n  ${content.substring(0, 300)}`)
+    if (problems.length) failed = true
+  }
+  process.exit(failed ? 1 : 0)
+}
 async function main() {
+  if (process.argv.includes('--facts')) return runFactsProbe()
   const waypoints = loadPremiumWaypoints()
 
   if (waypoints.length === 0) {

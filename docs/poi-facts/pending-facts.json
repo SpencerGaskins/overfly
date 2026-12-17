@@ -1,0 +1,26 @@
+{
+  "_note": "Pending, unverified records. Nothing in this file is a fact and nothing in it ships. The seed copies it to .local/poi-data/pending_facts.json; the tile builder never reads that file. A record becomes a fact only as a new poi_facts row with an approved source, a locator, a confirmed subject and the review named in D2.",
+  "records": [
+    {
+      "pending_id": "pending_dixie_town_thunder_mountain",
+      "status": "pending_source",
+      "vclass": "V3",
+      "never_ship": true,
+      "subject": "Dixie, the former mining town (a separate place from Dixie Airport, FAA A05, about 3 nautical miles away)",
+      "claim_to_source": "Whether Dixie served as a gateway to the Thunder Mountain mining district.",
+      "origin": "Supplied by the user as a hypothesis. No source has been found or read.",
+      "statement": null,
+      "evidence": null,
+      "source_id": null,
+      "locator": null,
+      "verified_by": null,
+      "needs": [
+        "A source from the approved list (D1): for example a National Register of Historic Places record, a USFS history or airstrip publication, or an Idaho State Historical Society entry",
+        "A locator inside that source",
+        "Confirmation that the source describes the town, not the airport",
+        "A statement of at most 112 characters, paraphrased, no dashes",
+        "The user's review (D2), because it is V3 narrative"
+      ]
+    }
+  ]
+}

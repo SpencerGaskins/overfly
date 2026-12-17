@@ -10,10 +10,18 @@
  *   guide.reset()
  */
 
+import { projectPOI } from '../shared/poiProjection.js'
+
 const IS_DEV = window.location.port === '5173'
 const GUIDE_ENDPOINT = IS_DEV
   ? 'http://localhost:8888/.netlify/functions/guide'
   : '/.netlify/functions/guide'
+
+// The request carries a minimal POI projection, never the engine or bundle object.
+function projectContext(context) {
+  if (!context || !('poi' in context)) return context
+  return { ...context, poi: projectPOI(context.poi) }
+}
 
 // Fallback responses when the guide is unavailable (offline / no WiFi)
 const OFFLINE_RESPONSES = [
@@ -25,12 +33,14 @@ const OFFLINE_RESPONSES = [
 export class GuideSession {
   /**
    * @param {object} context
-   * @param {object} context.poi       — active POI { title, extract, lat, lon }
+   * @param {object} context.poi       — active POI. Only { title, lat, lon,
+   *                                     requiresVisualConfirmation, facts, factsHash } is sent;
+   *                                     extract and any other field never leave the client.
    * @param {object} context.position  — { lat, lon, altitudeFt, heading }
    * @param {string} context.corridor  — e.g. 'SEA-DEN'
    */
   constructor(context = {}) {
-    this.context  = context
+    this.context  = projectContext(context)
     this.messages = []  // [{ role: 'user'|'assistant', content: string }]
   }
 
@@ -38,7 +48,19 @@ export class GuideSession {
    * Update flight context (position changes during conversation).
    */
   updateContext(context) {
-    this.context = { ...this.context, ...context }
+    this.context = { ...this.context, ...projectContext(context) }
+  }
+
+  /**
+   * Start the conversation from a stored opener, with no network call. History becomes
+   * [user opening ask, assistant opener], so the next ask() sends a valid request that
+   * starts with a user turn and is treated by the guide as a follow-up.
+   */
+  seed(openingPrompt, opener) {
+    this.messages = [
+      { role: 'user', content: openingPrompt },
+      { role: 'assistant', content: opener },
+    ]
   }
 
   /**

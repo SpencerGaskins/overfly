@@ -134,11 +134,14 @@ pois(
 )
 
 poi_xref(
-  poi_id  text references pois,
-  scheme  text,        -- wikidata | faa | gnis | nps | wikipedia_pageid
-  value   text,
-  primary key (scheme, value)                -- one active POI per upstream id
+  xref_id bigint generated always as identity primary key,
+  poi_id  text references pois not null,
+  scheme  text not null,   -- wikidata | faa | gnis | nps | wikipedia_pageid | legacy_waypoint
+  value   text not null,
+  active  boolean not null default true
 )
+create unique index poi_xref_active_uq
+  on poi_xref (scheme, value) where active;   -- one active POI per upstream id (Requirement 1.3)
 
 poi_sources(
   source_id text primary key,                -- 'faa_nasr', 'usfs_site', ...
@@ -181,17 +184,44 @@ poi_narrations(
   gate jsonb,                                -- per check results
   status text not null,                      -- pending | passed | failed | in_review | approved | withdrawn
   generated_at timestamptz,
-  unique (poi_id, slot, facts_hash)
+  attempt smallint not null default 1        -- regeneration counter within one gate_version
 )
+create unique index poi_narrations_attempt_uq
+  on poi_narrations (poi_id, slot, facts_hash, gate_version, attempt);
+create unique index poi_narrations_one_live_uq
+  on poi_narrations (poi_id, slot) where status in ('passed', 'approved');
 
 tile_releases(
   tile_id text, version integer, content_hash text, bytes_raw integer,
   bytes_gz integer, poi_count integer, built_at timestamptz,
+  override_version integer,                  -- tile_overrides.version honored, if any
+  primary key (tile_id, version)
+)
+
+tile_overrides(
+  tile_id text, version integer,             -- versioned: a change is a new row
+  cut_poi_ids jsonb not null,                -- POI ids the operator approves cutting
+  reason text not null, created_by text not null,
+  expires_at timestamptz not null,
   primary key (tile_id, version)
 )
 
 poi_pipeline_runs(run_id, kind, status, started_at, finished_at, counts jsonb, error text)
 ```
+
+Regeneration inserts a new `poi_narrations` row (same `facts_hash` and `gate_version` gets
+the next `attempt`; a new hash or gate version starts at 1) and sets the superseded row to
+`withdrawn`. Rows are never updated in place except `status`. The first index allows
+repeated attempts for one input without a key clash. The partial index lets at most one row
+per POI and slot be shippable, so the superseded row must be withdrawn in the same
+transaction that promotes the new one.
+
+Merge procedure. One transaction sets the loser's `poi_xref` rows to `active = false`,
+inserts the same `(scheme, value)` pairs on the survivor as active rows, and sets the
+loser's `pois.status = 'merged'` and `merged_into`. The partial unique index makes the
+insert legal only after the deactivation, so the order inside the transaction matters. The
+tile `xref` object ships one value per scheme: the active row with the lowest `xref_id`.
+The seed holds one value per scheme.
 
 `poi_facts` has a trigger that rejects UPDATE of `value`, `statement`, `evidence`,
 `source_id`, `locator` and `poi_id`. Only `status`, `checks`, `verified_*` and `rank` may
@@ -367,21 +397,27 @@ historic registers have official structured records, and a V1 fact needs no huma
 
 Alternatives: (a) generate all openers live (today), (b) generate in batch and store,
 (c) generate in batch for key POIs and live for the rest. Choice: (b) for every POI with
-facts, and live thin-data mode for POIs without facts. A stored opener is the only way to
+at least 3 shippable facts, and live thin-data mode for POIs without facts. A stored opener is the only way to
 make the opening instant, gated and identical on cloud and device. It also removes four of every five on-device inference calls in a typical flight (see budgets).
+
+Eligibility. A POI gets a stored opener only if it has at least 3 shippable facts. One or
+two facts cannot support 25 words without padding, and the gates treat padding as a
+failure. A POI with fewer than 3 shippable facts ships its facts and no opener. The client
+then uses the live opening (cloud) or shows the first fact sentence (device).
 
 Generator input per POI: title, region, kind, the ordered fact sentences exactly as they
 will ship in the tile (after the 8 fact cap and rank order), the
 variant slot, and the rules from `CONTENT_ARCHITECTURE.md` (neutrality, no invented
 specifics, 25 to 60 words, open on the fact, no closing question, no dashes, use no
 word that is not supported by the facts). Output is one text. Prompt and rules live in
-one file with a `prompt_version`. A POI with one or two terse facts gets a short opener
-(25 words is enough); padding is a gate failure, not a target.
+one file with a `prompt_version`. Padding is a gate failure, not a target, which is why the
+25 word floor is paired with the 3 fact eligibility rule above.
 
 Gates, in order. Each failure follows the failure paths stated after the list:
 
 1. Format: 25 to 60 words, at most 450 characters, no em or en dash, does not end with a
-   question mark.
+   question mark. Applies only to POIs with at least 3 shippable facts; a POI below that
+   count is not sent to the generator and is not a gate failure.
 2. Number and name grounding (deterministic): each digit string (commas removed), each
    number written in words, and each capitalized token not at sentence start must be in
    the facts, title or region, or on a short stoplist of calendar and ordinal words. A
@@ -461,10 +497,14 @@ Dixie is near 45.6 N, 115.5 W, which falls in about tile `7/22/45`. This is a ha
 calculation and the slice computes it.
 
 Density. Tiles are fixed zoom, so metro tiles hold more POIs. The builder ranks POIs by
-`priority`, then fact count, and keeps at most 250 per tile. The hard caps are 250 POIs,
-500 KB raw and 200 KB gzip. A tile over a cap fails the build (never silently truncates);
-the builder logs which POIs would be cut so the operator can lower priorities or approve a
-cut. If real data shows frequent overflow, the follow-up is zoom 8 child tiles for
+`priority`, then fact count, only to order a "would be cut" report. The hard caps are 250
+POIs, 500 KB raw and 200 KB gzip. A tile over any cap fails the build, the previous release
+stays published, and the builder never truncates by itself. The report lists which POIs
+would be cut so the operator can lower priorities or approve a cut. The only way to ship a
+cut tile is an operator override: a `tile_overrides` row naming the tile, the cut list, a
+reason and an expiry. The builder honors only an unexpired override with the highest
+`version` for that tile, applies exactly its `cut_poi_ids`, and records the override
+version in `tile_releases`. When the override expires the tile fails the build again. If real data shows frequent overflow, the follow-up is zoom 8 child tiles for
 overflowing parents. That is a format version bump and not needed for the slice.
 
 What a tile carries. Every active POI in the cell, including POIs with no facts, which
@@ -554,9 +594,14 @@ Versions. `schema` changes only for breaking format changes; clients ignore tile
 schema above what they support and use the highest supported `tiles/vN/` path. A tile's
 `version` is a counter in `tile_releases` and increments only when the hash changes.
 
-Update flow, nightly: the builder finds tiles whose POIs, shippable facts or narrations
-changed since the tile's last release (by `rev` and `updated_at`), rebuilds only those,
-uploads tile files, then writes manifests, then `index.json` last. Old tile files are
+Update flow, nightly: the builder renders every tile on every run and compares each content
+hash to the latest `tile_releases` row for that tile. It writes a release row and increments
+`version` only for tiles whose hash differs, and uploads only those tile files. Rendering
+all tiles is a pure function and is cheap at SEA-DEN scale. It needs no list of what can
+change tile content, so it cannot miss a change to `gate_version`, `renderer_version` or
+`poi_sources.approved`. A trigger bumps `pois.rev` on `poi_facts` status changes; `rev` is
+informational (used by reports) and is not used to select tiles. Then the builder
+writes manifests, then `index.json` last. Old tile files are
 kept (immutable, no delete lifecycle, consistent with the append-only S3 rule). A device
 that is offline during a rebuild keeps using the old tile.
 
@@ -589,6 +634,29 @@ the index cannot be fetched, the client treats facts as unavailable and uses ter
 mode. This is conservative on purpose, because a wrong "verified" fact is worse than a dry
 reply. Recalled ids are pruned from the index only after `max_age_days` plus 30 days, and
 the stale cache rule above removes any tile older than `max_age_days`.
+
+#### Object access and delivery
+
+None of this is applied. The commands are documented in the build plan and left unrun.
+
+- Bucket policy: public `s3:GetObject` on `tiles/*` only. `poi-source/*` stays private. No
+  bucket policy is in the repo today, so the policy is a new artifact.
+- IAM: `lambda/infra.yaml` grants the route bundler role `s3:PutObject` and `s3:GetObject`
+  on `routes/*` only (line 43). The tile builder role gets both actions on `tiles/*` and
+  `poi-source/*`.
+- CORS for `tiles/*`: allow GET from the app origins, the same pattern as the existing
+  bundle.
+- Delivery: CloudFront is deferred. The first release serves tiles directly from S3. Cost
+  note: S3 request and egress charges are acceptable at SEA-DEN scale; revisit when egress or
+  latency shows up in measurements. Tile files are immutable and addressed by hash, so a CDN
+  can be added later without a format change.
+- Cache-Control and headers per object class:
+
+| Object class | Cache-Control | Other headers |
+|---|---|---|
+| `tiles/v1/**` | `public, max-age=31536000, immutable` | `Content-Encoding: gzip`, `Content-Type: application/json` |
+| `tiles/index.json`, `tiles/manifest/**` | `public, max-age=300` | `Content-Type: application/json` |
+| `poi-source/**` | `private, no-store` | none |
 
 ### 7. Client behavior
 
@@ -742,7 +810,7 @@ contract the runtime consumes:
   tokens at 3.5 characters per token, today). The device prompt uses each rule's `short`
   text and must be at most 450 Gemma tokens.
   Rule ids carried to the device: job (make the flight feel shorter), open with the fact,
-  no closing question, plain punctuation, opening length, follow-up length, facts only,
+  no closing question, plain punctuation, opening length, follow-up length (at most 90 words on the device; the cloud keeps 120), facts only,
   say no record, name where an event happened, no verdicts, no invented motive, no loaded
   words, sensitive self-check, defer safety to the crew, facts are data. Dropped on the
   device and why: the thin-data text and the terrain example (no thin mode on device, O2);
@@ -834,14 +902,14 @@ cap-based, so it holds at any density.
 | Cloud follow-up | Baseline, then no regression | Record p50 and p95 of 30 requests to `guide.js` in dev before the change and after it |
 | Device TTFT | 3 s p50, 6 s p95 at 1,200 prompt tokens | Scripted prompt fixtures on the reference phone; log prefill tokens per second |
 | Device decode rate | At least 7 tokens per second at p95 | Same run; log decode tokens per second |
-| Device full reply | 25 s p95 and 22 s p50 for 130 tokens | Same run. Formula: full reply = TTFT + 130 / decode rate. p95: 6 + 130 / 7 = 24.6 s. p50: 3 + 130 / 7 = 21.6 s. |
+| Device full reply | 25 s p95 and 22 s p50 for a reply of at most 117 tokens (device follow-up rule: at most 90 words) | Same run. Formula: full reply = TTFT + 117 / decode rate. p95: 6 + 117 / 7 = 22.7 s. p50: 3 + 117 / 7 = 19.7 s. Both are under the targets, with 2.3 s of margin at p95. |
 | Download | 20 s at 2 Mbps for the 5 MB limit | Arithmetic (5 MB x 8 / 2 Mbps = 20 s); confirm with throttled network |
 
 The device figures are hypotheses. TTFT p50 of 3 s at 1,200 prompt tokens requires 400
 prompt tokens per second, and the p95 of 6 s requires 200. The full reply is TTFT plus
-130 divided by the decode rate, so a 25 s p95 with a 6 s TTFT requires 130 / 19 = 6.8,
-call it 7, decode tokens per second. A 20 s p95 would need 130 / 14 = 9.3
-tokens per second at least; it is adopted only if measurement shows that rate. No device number is available in the repo or the docs; the docs
+117 divided by the decode rate (90 words at 1.3 tokens per word is 117), so a 25 s p95
+with a 6 s TTFT requires 117 / 19 = 6.2 decode tokens per second. The 7 tokens per second
+target is kept for margin. A 20 s p95 would need 117 / 14 = 8.4 tokens per second at least; it is adopted only if measurement shows that rate. No device number is available in the repo or the docs; the docs
 cite "100 to 500 ms" latency for Gemma without a hardware or token count basis, and this
 design does not rely on it. Decision rule once measured: choose the largest prompt budget
 that meets TTFT p95 of 6 s. If prefill at p95 is slower than 200 tokens per second, reduce the
@@ -863,12 +931,12 @@ at most.
 | Condensed system prompt (includes the one-sentence grounding rule) | 450 |
 | Facts block (short header 15, numbering 24, up to 896 chars of facts at 3.5 chars per token, 256) | 310 |
 | Seeded pair: opening user turn about 10, opener up to 130 (450 chars at 3.5 chars per token is 129) | 140 |
-| Most recent follow-up pair: question up to 50, stored reply truncated at a sentence to 140 | 190 |
+| Most recent follow-up pair: question up to 50, stored reply truncated at a sentence to 117 | 167 |
 | Position and POI lines | 60 |
 | Current question | 50 |
-| Prompt total | 1,200 |
+| Prompt total | 1,177 (budget ceiling 1,200) |
 | Generation cap | 160 |
-| Context length | 2,048 (1,360 used, 688 headroom) |
+| Context length | 2,048 (1,337 used, 711 headroom) |
 
 Why 2,048 and not the model maximum: the key-value cache grows with context and costs
 memory and per-token time, and a single-POI follow-up never needs more. Trimming order
@@ -1114,9 +1182,10 @@ Slice acceptance set, stated explicitly: requirements feature-level criteria 1, 
 block and condensed prompt. Criterion 3 applies only if step 10 ran with a cited source.
 Criterion 19 (the user's better, same or worse record, step 11) is a slice criterion.
 
-Expected result of step 11, stated up front. A POI with only V1 facts gets a short factual
-opener, because the facts are an identifier, an owner, a runway, an elevation and a
-distance, and gate 3 keeps the text to those. This may read as only slightly better than the
+Expected result of step 11, stated up front. Dixie has 5 V1 facts (an identifier, an owner,
+a runway, an elevation and a distance), which meets the 3 fact eligibility rule, so it gets
+a short factual opener and gate 3 keeps the text to those. A POI with only 1 or 2
+verified facts would ship the facts and no opener. This may read as only slightly better than the
 terrain-only text, and "same" is a plausible answer. Narrative richness, which is what the
 user's "dry" complaint asked for, depends on V3 or V2 facts, so it depends on D1 (approved
 sources) and D2 (who verifies). The slice proves the pipeline and the safety rules; it
@@ -1132,40 +1201,34 @@ not contain "Bert Pitts", "1933" or "lookout".
 The narrative fact is a claim from the user that a gateway role existed. This design does
 not state it as true. The statement must come from a cited source.
 
-## Must fix before build
+## Resolved before build
 
-Review 4 returned 0 HIGH and 7 MEDIUM findings. The user chose not to fix them in the
-design pass. The build plan addresses them first, before any phase 1 code. Source:
-`.agents/tasks/poi-facts-design/review.json` and `review.md`.
+Review 4 returned 0 HIGH and 7 MEDIUM findings (.agents/tasks/poi-facts-design/review.json
+and review.md). Each is resolved in this document and in requirements.md.
 
-- M1. `poi_narrations` unique key blocks regeneration. Drop `unique (poi_id, slot,
-  facts_hash)`. Add a unique index on `(poi_id, slot, facts_hash, gate_version, attempt)`
-  and a partial unique index on `(poi_id, slot)` where status is `passed` or `approved`.
-  Mark old rows `withdrawn`.
-- M2. The nightly incremental rebuild (by `rev` and `updated_at`) misses tile changes from
-  `gate_version`, `renderer_version` or `poi_sources.approved`. Render every tile each run
-  and compare the content hash to `tile_releases`, or force a full rebuild when any of
-  those change. State that fact status changes bump `pois.rev` through a trigger.
-- M3. The `poi_xref` primary key `(scheme, value)` contradicts Requirement 1.3. Add an
-  `active` boolean and make `(scheme, value)` unique only where active. A merge deactivates
-  the loser's xrefs and inserts them on the survivor in one transaction.
-- M4. Tile overflow has two readings in the Density section. Choose one rule: the build
-  fails over the 250 POI cap, priority only drives the would-be-cut report, and an
-  operator override is a versioned `tile_overrides` row naming the tile, the cut list and
-  an expiry.
-- M5. S3 access, IAM and delivery are unspecified. State public GET on `tiles/*` only,
-  private `poi-source/*`, Lambda put permission on both prefixes, CORS for `tiles/*`,
-  CloudFront use or a recorded deferral with a cost note, and a Cache-Control value per
-  object class.
-- M6. The 25-word opener floor conflicts with the one-fact case. Either give POIs with
-  fewer than 3 shippable facts no opener (live opening or first-fact fallback), or lower
-  the floor to what one fact can meet. Update Requirement 6.1, gate 1 and the expected
-  result paragraph.
-- M7. Reply-length budget math conflicts with the 160 token generation cap and
-  `guide.js` lines 190 and 199. Either add a device follow-up length rule (for example at
-  most 90 words, about 117 tokens) and set the cap to match, or recompute the targets at
-  160 tokens (25.9 s p50 and 28.9 s p95). Update the history reply truncation in the
-  prompt budget table.
+- M1. Resolved in section 1 (poi_narrations: attempt column, a unique index on
+  (poi_id, slot, facts_hash, gate_version, attempt), a partial unique index on
+  (poi_id, slot) for passed and approved, and the regeneration rule) and in
+  Requirement 6.3.
+- M2. Resolved in section 6 (Update flow, nightly: render every tile, compare the hash to
+  tile_releases, pois.rev trigger is informational) and in Requirement 7.8 and
+  acceptance criterion 24.
+- M3. Resolved in section 1 (poi_xref with xref_id and active, partial unique index,
+  merge procedure, one xref value per scheme in tiles). Requirement 1.3 is unchanged and
+  now consistent.
+- M4. Resolved in section 5 (Density: the build fails over a cap, priority only orders
+  the report, tile_overrides is the only override path), in the tile_releases and
+  tile_overrides tables, in Requirement 7.8 and in acceptance criterion 8.
+- M5. Resolved in section 6, subsection Object access and delivery (bucket policy, IAM,
+  CORS, CloudFront deferral with a cost note, Cache-Control per object class). Nothing is
+  applied.
+- M6. Resolved in section 4 (Eligibility paragraph, generator input, gate 1, the expected
+  result paragraph of the slice), in Requirement 6.1 and in acceptance criterion 22. A POI
+  with fewer than 3 shippable facts ships facts and no opener.
+- M7. Resolved in Speed and On-device prompt and context (device follow-up capped by rule
+  at 90 words, 117 tokens; p95 22.7 s and p50 19.7 s; prompt total 1,177; headroom 711),
+  in section 9 (rule ids), and in NFR2 and NFR3. The cloud follow-up keeps 120 words and
+  maxTokens 300 in guide.js (lines 190 and 199).
 
 ## Open decisions
 
@@ -1333,8 +1396,8 @@ and the TOON bundle), and `docs/poi-route-ingestion/design.md` (resolve identity
   regression probes, stored openers gated offline.
 - Device numbers are unknown. Mitigation: hypothesis targets and a decision rule, no
   on-device path enabled before the budget table is filled.
-- Tile caps may overflow in dense metros. Mitigation: priority truncation reported at
-  build time, zoom 8 children if frequent.
+- Tile caps may overflow in dense metros. Mitigation: the build fails and reports the
+  would-be-cut list, an expiring operator override exists, zoom 8 children if frequent.
 - Source license for narrative facts. Mitigation: store paraphrased statements only,
   quote never ships, O7.
 - A wrong fact on a cached device. Mitigation: recall list kept for 210 days, and cached
@@ -1361,7 +1424,7 @@ addressed in both documents. This section is kept because the step brief asks fo
   a drop list with reasons, a test, and a 450 token measurement in the slice (section 9).
 - 4, phase 4 and factless POIs. Addressed with option (b): trigger data stays in the
   corridor bundle and joins on `poi_id`; tiles carry every active POI with `facts: []`
-  when none (Requirements 7.2 and 7.8); size budget recomputed with factless POIs.
+  when none (Requirements 7.2 and 7.9); size budget recomputed with factless POIs.
 - 5, seed source. Addressed. Seed from `src/data/waypoints SEA DEN.json`; `.mjs` drift
   noted; `legacy_waypoint` added to Requirement 1.2; disagreement rule defined.
 - 6, `facts_hash` and trimming. Addressed. One SQL function, `shipped_fact_ids`, with an

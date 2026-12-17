@@ -1,5 +1,6 @@
 import { useState, useEffect, useRef } from 'react'
 import { GuideSession, buildOpeningPrompt } from '../services/guideService'
+import { selectOpener } from '../shared/openers'
 import './ConversationPanel.css'
 
 /**
@@ -9,12 +10,12 @@ import './ConversationPanel.css'
  * Opens when passenger taps "Tell me about this →" on a POI card.
  *
  * Props:
- *   poi        — active POI { title, name, extract, lat, lon }
+ *   poi        — active POI { title, name, lat, lon } (guideService sends a projection)
  *   position   — { lat, lon, altitudeFt, heading }
  *   corridor   — e.g. 'SEA-DEN'
  *   onClose    — called when passenger dismisses the panel
  */
-export default function ConversationPanel({ poi, position, corridor, onClose }) {
+export default function ConversationPanel({ poi, position, corridor, onClose, profile, seatSide }) {
   const [messages, setMessages]   = useState([])   // [{ role, content, id }]
   const [input, setInput]         = useState('')
   const [loading, setLoading]     = useState(false)
@@ -32,6 +33,18 @@ export default function ConversationPanel({ poi, position, corridor, onClose }) 
       setLoading(true)
       setError(null)
       const prompt = buildOpeningPrompt(poi)
+      // A stored opener (from a verified tile) is shown with no request. The session is
+      // seeded with the pair so follow-ups start with a user turn and carry the opener.
+      const opener = selectOpener(poi?.openers, { profile, seatSide })
+      if (opener) {
+        sessionRef.current.seed(prompt, opener)
+        setMessages([
+          { role: 'user',      content: prompt, id: 'open-user' },
+          { role: 'assistant', content: opener, id: 'open-reply' },
+        ])
+        setLoading(false)
+        return
+      }
       const reply  = await sessionRef.current.ask(prompt)
       setMessages([
         { role: 'user',      content: prompt, id: 'open-user' },

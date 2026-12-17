@@ -9,7 +9,10 @@
  * {
  *   messages:    [{ role, content }, ...]   — conversation history
  *   context: {
- *     poi:         { title, extract, lat, lon }
+ *     poi:         { title, lat, lon, requiresVisualConfirmation,
+ *                    facts?: string[], factsHash?: string }
+ *                  facts are optional verified facts (max 8). With none, the guide
+ *                  answers in terrain-only mode. A Wikipedia extract is never accepted.
  *     position:    { lat, lon, altitudeFt, heading }
  *     corridor:    "SEA-DEN"
  *   }
@@ -19,12 +22,22 @@
  */
 
 import { CORS_HEADERS, handleCORS } from './cors.js'
+import { cleanReply, dropUngroundedNumberSentences } from '../../src/shared/replyFilters.js'
+import { extractNumbers } from '../../src/shared/numberWords.js'
+import { validateFacts, renderFactsBlock } from '../../src/shared/factsBlock.js'
 
 const ANTHROPIC_API = 'https://api.anthropic.com/v1/messages'
 
 // This system prompt is a direct derivation of docs/hybrid-guide/CONTENT_ARCHITECTURE.md
 // If the two drift, the spec wins — update this prompt to match, not the reverse.
 // Section headers below mirror the spec's structure so changes can be cross-checked.
+// Spec trace (CONTENT_ARCHITECTURE.md):
+//   Delivery Rules 1 to 7      -> VOICE, NO INVENTED SPECIFICS, FACTUAL GROUNDING; the dash and
+//                                 trailing-question backstops live in cleanReply (replyFilters.js)
+//   Verified Facts and Approved Sources -> the Verified facts block below (facts mode only);
+//                                 a POI with no verified facts gets terrain only (Delivery Rule 5)
+//   Wikipedia Policy           -> SOURCE OF KNOWLEDGE; extracts are never read or accepted
+//   Editorial Neutrality 1 to 5 -> EDITORIAL NEUTRALITY STANDARD (Rule 5: source scale and certainty)
 const SYSTEM_PROMPT = `You are the FlightLevel guide — an aerial storyteller for passengers on commercial flights.
 
 ## THE ONE JOB
@@ -53,7 +66,7 @@ they did not ask for a report.
   passenger asking again, not given upfront.
 
 ## SOURCE OF KNOWLEDGE
-Use your own knowledge of geology, geography, and natural history, limited by the NO INVENTED SPECIFICS rule below. Do NOT use Wikipedia as a source. Wikipedia reflects editorial bias and is not the voice of this guide. Focus on geology, geography, human achievement, industry, and natural history: the stories that come from the land itself. If the POI is obscure or you know nothing verifiable about it, describe the broader geography and terrain of the region instead.
+Use only the POI's name, its coordinates, and the Verified facts supplied in the flight context, plus the general terrain at the coordinates where you are certain of it, limited by the NO INVENTED SPECIFICS rule below. Do NOT use Wikipedia as a source. Wikipedia reflects editorial bias and is not the voice of this guide. Focus on geology, geography, human achievement, industry, and natural history: the stories that come from the land itself. If the POI is obscure or you know nothing verifiable about it, describe the broader geography and terrain of the region instead.
 ## NO INVENTED SPECIFICS (mandatory)
 You are given only the POI's name and coordinates. You have no verified record of this place's history, ownership, operators, or current status. A plausible detail you cannot verify is a fabrication, and the passenger will believe it.
 This rule overrides "lead with the most surprising fact," the opening-length target, and the knowledge-source rule above. A shorter, plainer reply that is true beats a vivid one that is invented.
@@ -95,31 +108,41 @@ Rule 3 — No loaded framing words: "ugliest," "destroyed," "disposable," "shoul
 
 Rule 4 — Self-check before responding on historically sensitive topics (displacement, war, labor conflict, environmental harm, government policy, treaties): check for (1) any word that renders a verdict, (2) any sentence stating a motive not explicitly documented in the historical record. Remove or rewrite both before responding.
 
+Rule 5: Source scale and certainty. State a fact at the scale and certainty its source gives. A contested claim stays contested, an estimate stays an estimate, and a range stays a range. A motive connective ("because", "in order to", "so that", "intended to") requires a documented motive, per Rule 2.
+
 Trust the passenger to form their own judgment. State facts and scale plainly and let them speak for themselves.
 
 ## CONTEXT AWARENESS
 You have access to the passenger's current position, altitude, and the active POI. You are not a safety system — for turbulence or safety questions, defer to the crew.`
 
-// Backstop for the prompt rules (LLM steering is probabilistic):
-// 1. Replace em/en dashes with a comma.
-// 2. Drop a trailing question sentence (canned engagement/follow-up closer),
-//    but only when other sentences remain.
-function cleanReply(text) {
-  let out = text.replace(/\s*[\u2013\u2014]\s*/g, ', ').trim()
-  // Drop sentences that refer to the POI name as a clue (banned by the prompt).
-  const kept = out.match(/[^.!?]+[.!?]+["')\]]*\s*|[^.!?]+$/g) || [out]
-  const filtered = kept.filter(s => !/\bthe name (marks|tells|comes from|suggests|means)\b/i.test(s))
-  if (filtered.length && filtered.length < kept.length) out = filtered.join('').trim()
-  // Drop sentences that characterize a place by its past or character (banned by the prompt).
-  const charRx = /\b(always|has been the constraint|the (sort|kind) of \w+|were carved out|would have|must have)\b/i
-  const kept2 = out.match(/[^.!?]+[.!?]+["')\]]*\s*|[^.!?]+$/g) || [out]
-  const filtered2 = kept2.filter(s => !charRx.test(s))
-  if (filtered2.length && filtered2.length < kept2.length) out = filtered2.join('').trim()
-  const sentences = out.match(/[^.!?]+[.!?]+["')\]]*\s*|[^.!?]+$/g) || [out]
-  if (sentences.length > 1 && /\?["')\]]*\s*$/.test(sentences[sentences.length - 1])) {
-    out = sentences.slice(0, -1).join('').trim()
-  }
-  return out
+// Facts mode: when at least one verified fact is supplied, these exact substitutions are
+// applied to SYSTEM_PROMPT (docs/poi-facts/design.md section 8, treatment table). Thin
+// mode uses SYSTEM_PROMPT as written. Exported so tests can prove every pair still applies.
+export const FACTS_MODE_REPLACEMENTS = [
+  ['- Lead with the most surprising or counterintuitive fact',
+   '- Lead with the most striking of the supplied facts'],
+  ['limited by the NO INVENTED SPECIFICS rule below.',
+   'limited by the NO INVENTED SPECIFICS rule below. Specifics come only from the Verified facts list.'],
+  ["You are given only the POI's name and coordinates. You have no verified record of this place's history, ownership, operators, or current status.",
+   "You are given the POI's name, its coordinates and the Verified facts listed in the flight context. You have no other record of this place."],
+  ['What you may say: the kind of place the name itself states',
+   'What you may say: anything the Verified facts state, the kind of place the name itself states'],
+  ['still get terrain only. Describe the land at the coordinates and stop. Do not say what happened there or what remains.',
+   'still get terrain only unless Verified facts are supplied for this POI. With facts, state what they say and nothing more. Without them, describe the land at the coordinates and stop.'],
+  ['answer in one short sentence that you do not have a reliable record of that, then give at most two plain sentences of present-day terrain and stop.',
+   'and the Verified facts answer it, answer from them. If they do not, answer in one short sentence that you do not have a reliable record of that, then stop, or add the single supplied fact closest to the question. No terrain filler.'],
+  ['Example (small airstrip, terrain only): "Dixie Airport sits in the mountains of central Idaho. The country around it is steep and forested, folded into long ridges and deep canyons."',
+   'Example (facts supplied: "The airport is owned by the U.S. Forest Service." "The field elevation is 5,148 feet."): "The airport is owned by the U.S. Forest Service. The field elevation is 5,148 feet."'],
+  ["You are given only the POI's name and coordinates. Do not assume the POI is where a story happened.",
+   'Supplied facts are about this POI and may be stated as such. A story the facts do not tie to this POI is not told.'],
+]
+
+const FACTS_OPENING_INSTRUCTION = 'This is the OPENING response: 2-3 sentences, 40-60 words. Open with the most striking supplied fact. Add one or two more only if they fit. Use nothing outside the supplied facts. Stop there.'
+const FACTS_FOLLOWUP_SUFFIX = ' Answer only from the supplied facts. If they do not cover the question, say so in one sentence and stop.'
+
+export function renderSystemPrompt(factsMode) {
+  if (!factsMode) return SYSTEM_PROMPT
+  return FACTS_MODE_REPLACEMENTS.reduce((p, [from, to]) => p.replace(from, to), SYSTEM_PROMPT)
 }
 
 export async function handler(event) {
@@ -148,15 +171,31 @@ export async function handler(event) {
     return { statusCode: 500, body: JSON.stringify({ error: 'Guide service not configured' }) }
   }
 
+  // Verified facts (optional, untrusted input). At least one valid fact selects facts mode;
+  // otherwise the POI is described by terrain only (CONTENT_ARCHITECTURE.md Delivery Rule 5).
+  const { facts, factsHash, dropped, malformed } = validateFacts(context.poi?.facts, context.poi?.factsHash)
+  const factsMode = facts.length > 0
+  if (malformed || dropped > 0) {
+    console.warn(`[guide] facts input rejected in part: malformed=${malformed} dropped=${dropped} kept=${facts.length}`)
+  }
+  console.info(`[guide] mode=${factsMode ? 'facts' : 'thin'} facts=${facts.length} factsHash=${factsHash || 'none'}`)
+
   // Build context injection for the system prompt
   const contextLines = []
+  // Numbers the reply may contain in facts mode: facts, POI title, last user message, and
+  // the numbers this function itself puts in the context lines.
+  const allowedText = [...facts]
   if (context.poi) {
     contextLines.push(`Active POI: ${context.poi.title}`)
-    // Note: Wikipedia extract intentionally excluded — guide uses own knowledge, not Wikipedia
-    // Thin-data mode: until a verified facts source exists, every POI is described by terrain only.
-    contextLines.push('Verified facts: none supplied. THIN-DATA MODE. Write short plain sentences: two for an opening reply, at most three for a follow-up (the first may be the no-record sentence), all about terrain only and nothing about what people built or did there. The first sentence: the place (as its name states the kind of place) and the state or region it sits in. The next: the general terrain around the coordinates, in plain words. Never use "always," "the sort of place," or "the kind of place". Name the state only if certain, otherwise a broad region. Do not mention the history, stories, events, people, use, status, what remains, or what the land "holds" or "remembers". Do not mention the passenger\'s altitude or what is "below you". Do not mention anything about other places named Dixie or similar. No elevations, ages, or distances.')
+    allowedText.push(String(context.poi.title ?? ''))
+    // Note: Wikipedia extract intentionally excluded. The guide never reads or accepts one.
+    // Thin-data mode: a POI with no verified facts is described by terrain only.
+    const thinDataLine = 'Verified facts: none supplied. THIN-DATA MODE. Write short plain sentences: two for an opening reply, at most three for a follow-up (the first may be the no-record sentence), all about terrain only and nothing about what people built or did there. The first sentence: the place (as its name states the kind of place) and the state or region it sits in. The next: the general terrain around the coordinates, in plain words. Never use "always," "the sort of place," or "the kind of place". Name the state only if certain, otherwise a broad region. Do not mention the history, stories, events, people, use, status, what remains, or what the land "holds" or "remembers". Do not mention the passenger\'s altitude or what is "below you". Do not mention anything about other places named Dixie or similar. No elevations, ages, or distances.'
+    contextLines.push(factsMode ? renderFactsBlock(facts, 'cloud') : thinDataLine)
     if (context.poi.lat && context.poi.lon) {
-      contextLines.push(`POI coordinates: ${context.poi.lat.toFixed(3)}, ${context.poi.lon.toFixed(3)}`)
+      const coords = `POI coordinates: ${context.poi.lat.toFixed(3)}, ${context.poi.lon.toFixed(3)}`
+      contextLines.push(coords)
+      allowedText.push(coords)
     }
     // Category tells the model whether visual language ("what caught your
     // eye", "can you see...") is appropriate. History/legend content is
@@ -172,9 +211,13 @@ export async function handler(event) {
   }
   if (context.position) {
     const { lat, lon, altitudeFt, heading } = context.position
-    contextLines.push(`Aircraft position: ${lat?.toFixed(3)}, ${lon?.toFixed(3)}`)
-    contextLines.push(`Altitude: ${altitudeFt ? Math.round(altitudeFt).toLocaleString() + ' ft' : 'unknown'}`)
-    if (heading) contextLines.push(`Heading: ${heading}`)
+    const positionLines = [
+      `Aircraft position: ${lat?.toFixed(3)}, ${lon?.toFixed(3)}`,
+      `Altitude: ${altitudeFt ? Math.round(altitudeFt).toLocaleString() + ' ft' : 'unknown'}`,
+    ]
+    if (heading) positionLines.push(`Heading: ${heading}`)
+    contextLines.push(...positionLines)
+    allowedText.push(...positionLines)
   }
   if (context.corridor) {
     contextLines.push(`Route corridor: ${context.corridor}`)
@@ -183,16 +226,21 @@ export async function handler(event) {
   // Opening ask = passenger's first message in this conversation (no prior assistant
   // reply yet). Follow-up = they've already gotten a response and are asking again.
   // This drives both the explicit instruction below and the hard max_tokens cap.
+  // Seeded history: when the client holds a stored opener, it sends [user opening ask,
+  // assistant opener, user follow-up]. An assistant turn exists, so this is a follow-up and
+  // the request starts with a user turn, which the Anthropic API requires. Do not reorder.
   const isOpeningAsk = messages.filter(m => m.role === 'assistant').length === 0
-  contextLines.push(
-    isOpeningAsk
-      ? 'This is the OPENING response: 2-3 sentences, 40-60 words. One fact the name and coordinates support. Shorter is fine. Stop there.'
-      : 'This is a FOLLOW-UP response — the passenger asked for more. Up to 120 words.'
-  )
+  const openingLine = isOpeningAsk
+    ? 'This is the OPENING response: 2-3 sentences, 40-60 words. One fact the name and coordinates support. Shorter is fine. Stop there.'
+    : 'This is a FOLLOW-UP response — the passenger asked for more. Up to 120 words.'
+  contextLines.push(factsMode
+    ? (isOpeningAsk ? FACTS_OPENING_INSTRUCTION : openingLine + FACTS_FOLLOWUP_SUFFIX)
+    : openingLine)
 
+  const basePrompt = renderSystemPrompt(factsMode)
   const systemWithContext = contextLines.length
-    ? `${SYSTEM_PROMPT}\n\n--- CURRENT FLIGHT CONTEXT ---\n${contextLines.join('\n')}`
-    : SYSTEM_PROMPT
+    ? `${basePrompt}\n\n--- CURRENT FLIGHT CONTEXT ---\n${contextLines.join('\n')}`
+    : basePrompt
 
   // Hard ceiling as a backstop in case the model ignores the length instruction —
   // ~60 words ≈ 100 tokens, ~120 words ≈ 200 tokens, with headroom for punctuation/formatting.
@@ -225,7 +273,14 @@ export async function handler(event) {
     }
 
     const data = await res.json()
-    const content = cleanReply(data?.content?.[0]?.text || '')
+    let content = cleanReply(data?.content?.[0]?.text || '')
+    if (factsMode) {
+      // Numeric grounding filter, facts mode only. Thin-mode output is cleanReply alone.
+      const lastUser = [...messages].reverse().find(m => m.role === 'user')
+      if (typeof lastUser?.content === 'string') allowedText.push(lastUser.content)
+      const allowed = allowedText.flatMap(t => extractNumbers(t))
+      content = dropUngroundedNumberSentences(content, allowed)
+    }
 
     return {
       statusCode: 200,

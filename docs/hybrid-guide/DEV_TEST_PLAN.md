@@ -240,6 +240,31 @@ story to fill the gap.
 - [ ] Re-run the editorial neutrality spot-read on historically sensitive POIs (prompt
   edited, spec requires it; not yet done, open decision c)
 ---
+## Fix: verified POI facts, first vertical slice (Dixie Airport, local only)
+**Change:** Facts pipeline built locally. FAA NASR data seeded for the SEA-DEN area,
+tiles built under `.local/tiles`, client tile store behind `VITE_FACTS_TILES=1`, guide
+facts mode (D6: no `extract` sent), and a stored opener for Dixie Airport built from
+its five V1 facts. Nothing applied to Supabase, uploaded to S3 or deployed. See
+`.agents/tasks/poi-facts-build/report.md`.
+**Agent-verifiable:**
+- [x] `npm test`: 99 tests, 96 pass, 0 fail, 3 skipped (migration DB tests need pglite)
+- [x] Build passes clean (`npm run build`, one run, only the existing chunk-size warning)
+- [x] Dixie tile `7/22/45` holds Dixie Airport with 5 V1 facts and a stored opener of
+  39 words (gate: 25 to 60 words); numbers match FAA data (4,500 ft runway, 5,148 ft
+  elevation)
+- [x] Live guide calls on localhost:8888 for Dixie with the tile facts and the seeded
+  opener: runway follow-up answers from the facts only; "who built it" follow-up says
+  there is no record; no invented person or date, no closing question, no em/en dash
+- [x] A POI with no facts still gets a terrain-only reply
+**User-verifiable:**
+- [ ] Set `VITE_FACTS_TILES=1` in `.env.local` and restart Vite, then open Dixie Airport
+  at http://localhost:5173. Read the V1-only opener and rate it better, same or worse
+  than the old terrain-only text. Record the rating here: ______
+- [ ] Ask a follow-up about the runway and one about who built it; the first uses the
+  facts, the second says there is no record
+- [ ] Open a POI without facts (for example a canyon) and confirm it still gets the
+  terrain-only text
+---
 ## Confirmed working — no further action needed
 
 - [x] Live ADS-B tracking (OpenSky) — user independently verified DAL2543's live

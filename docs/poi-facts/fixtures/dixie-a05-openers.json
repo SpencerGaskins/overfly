@@ -1,0 +1,6 @@
+{
+  "_note": "FIXTURE opener for the fixture provider of generate-openers.mjs. Written by the build agent from the five Dixie facts only. It is not model output. It still has to pass the offline gate, and the user's better, same or worse read (slice step 11) is not yet recorded.",
+  "A05": {
+    "std": "Dixie Airport is owned by the U.S. Forest Service and has one turf runway, 18/36, that is 4,500 feet long. The field sits at 5,148 feet. It lies about 3 nautical miles southwest of Dixie, in Idaho County, Idaho."
+  }
+}

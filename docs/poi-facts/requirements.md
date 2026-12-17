@@ -218,12 +218,13 @@ instantly and be good, even offline.
 
 #### Acceptance Criteria
 
-1. For each POI with at least one shippable fact, the system SHALL generate an opening
+1. For each POI with at least 3 shippable facts, the system SHALL generate an opening
    narration of 25 to 60 words in an offline batch, using only that POI's shippable
    facts, its title, its region and its kind. The generator input SHALL be exactly the
    ordered list of facts that ships for that POI (after the 8 fact and 900 character
-   caps), never a subset. The lower bound is 25 words so that a POI with few terse facts
-   is not padded.
+   caps), never a subset. The lower bound is 25 words so that an opener is not padded. A
+   POI with fewer than 3 shippable facts SHALL ship its facts and no opener; the client
+   then uses the live opening (cloud) or shows the first fact sentence (device).
 2. A narration SHALL ship only if it passes, in order: format rules (length, no em or en
    dash, does not end in a question), a deterministic grounding check (every digit string,
    every number written in words, and every proper noun in the narration appears in the
@@ -235,7 +236,10 @@ instantly and be good, even offline.
    in the POI's shipped list changes, is retired or is recalled THEN every narration of
    that POI SHALL be withdrawn from the next tile build until regenerated and re-gated.
    Because every opener is built from the full shipped list, a device can apply the same
-   rule from tile contents alone (see 7.7).
+   rule from tile contents alone (see 7.7). Regeneration SHALL insert a new narration row
+   with the next attempt number and set the superseded row to withdrawn, never updating a
+   row in place except its status, and at most one passed or approved narration SHALL
+   exist per POI and slot.
 4. The system SHALL support at most 3 narration variants per POI. Each variant SHALL be
    selected by a named audience slot (see design). The default variant is required.
 5. Each narration SHALL record a `gate_version`, a hash of the prompt version, renderer
@@ -273,7 +277,12 @@ and I do not want to re-download what has not changed.
    the ids of the facts it ships. WHEN any listed id is recalled THEN the device SHALL
    drop that fact and every opener of that POI. A test SHALL show a recalled id in a
    cached tile removing the opener without a tile refetch.
-8. A tile SHALL carry every active POI in its cell. A POI with no shippable facts SHALL
+8. A tile that exceeds 250 POIs, 500 KB raw or 200 KB gzip SHALL fail the build and the
+   previous release SHALL stay published; the builder SHALL NOT truncate on its own. The
+   only way to publish a cut tile is an unexpired, versioned operator override naming the
+   tile, the cut list and an expiry. The builder SHALL render every tile on every run and
+   SHALL release a new version only when the content hash differs from the latest release.
+9. A tile SHALL carry every active POI in its cell. A POI with no shippable facts SHALL
    appear with an empty `facts` list and no opener, so a client can draw markers from
    tiles alone.
 
@@ -372,15 +381,17 @@ assumptions and must be confirmed by the slice.
 ### NFR2: Speed
 
 Full reply time is time to first token plus reply tokens divided by decode rate. For a
-130 token reply: full reply = TTFT + 130 / decode rate.
+117 token reply (the device follow-up rule is at most 90 words, about 117 tokens at 1.3
+tokens per word): full reply = TTFT + 117 / decode rate. The cloud follow-up keeps its
+120 word rule.
 
 | Item | Target | Rationale or measurement |
 |---|---|---|
 | Opening narration shown after POI trigger | 150 ms p95 | In-memory record lookup, no network or inference |
 | Tile decompress and parse | 100 ms p95 for a 500 KB raw tile (the raw cap) | Measure on the reference mid-range phone |
 | On-device follow-up, time to first token | 3 s p50, 6 s p95 at 1,200 prompt tokens | Hypothesis. The p50 needs 400 prompt tokens per second (1,200 / 3 s) and the p95 needs 200 (1,200 / 6 s). Measure; trim budget if not met. |
-| On-device follow-up, decode rate | At least 7 tokens per second at p95 | Hypothesis. From the full reply target: 130 / (25 - 6) = 6.8, rounded up. Measure. |
-| On-device follow-up, full reply (130 tokens) | 25 s p95 (6 s + 130 / 7 = 24.6 s); 22 s p50 (3 s + 130 / 7 = 21.6 s) | Hypothesis. A 20 s p95 target would need at least 9.3 tokens per second; adopt it only if measurement shows that rate. |
+| On-device follow-up, decode rate | At least 7 tokens per second at p95 | Hypothesis. From the full reply target: 117 / (25 - 6) = 6.2; 7 is kept for margin. Measure. |
+| On-device follow-up, full reply (117 tokens) | 25 s p95 (6 s + 117 / 7 = 22.7 s); 22 s p50 (3 s + 117 / 7 = 19.7 s) | Hypothesis. A 20 s p95 target would need at least 8.4 tokens per second; adopt it only if measurement shows that rate. |
 | Cloud follow-up (Haiku, current non-streaming) | Baseline first, then hold | Measure current p50 and p95 before changing anything |
 | Pre-boarding download, one route, 2 Mbps | 20 s at the 5 MB limit | Arithmetic: 5 MB x 8 / 2 Mbps = 20 s |
 
@@ -399,13 +410,14 @@ opener) and one most recent follow-up pair (question plus reply).
 | Condensed system prompt (includes the grounding rule) | 450 |
 | Facts block (short header, numbering, up to 896 chars of facts) | 310 |
 | Seeded pair: opening user turn about 10, opener up to 130 | 140 |
-| Most recent follow-up pair: question up to 50, stored reply truncated to 140 | 190 |
+| Most recent follow-up pair: question up to 50, stored reply truncated at a sentence to 117 | 167 |
 | Position and POI context lines | 60 |
 | Current passenger question | 50 |
-| Total prompt | 1,200 |
+| Total prompt | 1,177 (budget ceiling 1,200) |
 | Generation cap | 160 |
 
-The total of 1,360 leaves 688 tokens of headroom. The facts block bound is derived as
+The prompt total of 1,177 plus the 160 token generation cap is 1,337, which leaves 711
+tokens of headroom. The facts block bound is derived as
 896 chars / 3.5 chars per token = 256, plus 8 numbers at 3 tokens and a 15 token header,
 which is 295 and fits under 310. The opener bound is 450 chars / 3.5 = 129, which fits
 130. These counts use the Gemma tokenizer and must be measured in the slice.
@@ -465,7 +477,8 @@ Numbered, testable, in addition to the per-requirement criteria.
    entry.
 7. Retiring a fact withdraws every narration built on it from the next build.
 8. A tile that exceeds 250 POIs, 500 KB raw or 200 KB compressed fails the build and the
-   previous release stays published.
+   previous release stays published. Only an unexpired, versioned operator override (tile,
+   cut list, expiry) lets a cut tile publish, and the release records it.
 9. A request with 9 facts, a non-string fact, or a 300 character fact is handled per the
    validation rules in design and never crashes the function.
 10. In facts mode, a reply containing a number, including one written in words, that is
@@ -495,6 +508,13 @@ Numbered, testable, in addition to the per-requirement criteria.
     on the next successful index fetch.
 21. The seeding script asserts 19 waypoints, 2 westbound-only waypoints and 8 premium
     waypoints in `src/data/waypoints SEA DEN.json` and fails on any other count.
+22. A POI with 2 verified facts ships its facts and no opener, and the guide falls back to
+    the live opening (cloud) or the first fact sentence (device).
+23. Regenerating a narration for the same facts and gate version inserts a new row with
+    the next attempt number, withdraws the previous row, and leaves at most one passed or
+    approved narration per POI and slot.
+24. A change to the gate version, the renderer version or a source approval changes a
+    tile hash and is released on the next nightly run, with no list of triggers needed.
 
 ## Out of Scope
 

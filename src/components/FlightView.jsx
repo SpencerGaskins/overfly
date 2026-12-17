@@ -10,6 +10,9 @@ import { submitFlyrep } from '../services/flyrepService'
 import { LiveTrackService } from '../services/liveTrackService'
 import { DeadReckoningService } from '../services/deadReckoning'
 import ConversationPanel from './ConversationPanel'
+import { createTileStore } from '../services/tileStore'
+import { IndexedDBStorage } from '../services/tileStorage'
+import { mergeTileRecord } from '../shared/poiProjection'
 import LiveFlightPicker from './LiveFlightPicker'
 import './FlightView.css'
 
@@ -116,6 +119,29 @@ export default function FlightView({ flight, prefetchResult, onExit }) {
   // Conversation state
   const [convOpen, setConvOpen]           = useState(false)
   const [convPOI, setConvPOI]             = useState(null)
+  // Verified facts from local tiles, behind a dev flag. Off: nothing below runs.
+  const tileStoreRef = useRef(null)
+  const [, setTileTick] = useState(0)
+  useEffect(() => {
+    if (import.meta.env.VITE_FACTS_TILES !== '1') return
+    const store = createTileStore({ baseUrl: '/__local_tiles', storage: new IndexedDBStorage() })
+    tileStoreRef.current = store
+    store.prepareRoute(activeRoute).then(() => setTileTick(t => t + 1))
+  }, [])  // eslint-disable-line react-hooks/exhaustive-deps
+  // Joins the tile record (facts, factsHash, openers) onto a POI. Other fields are untouched.
+  function enrichPOI(poi) {
+    const store = tileStoreRef.current
+    if (!store || !poi) return poi
+    const rec = (poi.pageid != null && store.byXref('wikipedia_pageid', poi.pageid))
+      || (poi.id != null && store.byXref('legacy_waypoint', poi.id))
+      || null
+    return mergeTileRecord(poi, rec)
+  }
+  const tilePOIs = tileStoreRef.current ? tileStoreRef.current.listFactPOIs() : []
+  // A Wikipedia marker is hidden when a tile POI has its title or lies within 150 m (flag only).
+  const hiddenByTile = poi => tilePOIs.some(t =>
+    t.title.toLowerCase() === (poi.title || '').toLowerCase()
+    || distanceMiles(t.lat, t.lon, poi.lat, poi.lon) < 0.0932)
 
   // Live tracking state
   const [showPicker, setShowPicker]       = useState(false)
@@ -451,10 +477,10 @@ export default function FlightView({ flight, prefetchResult, onExit }) {
           )}
 
           {/* Wikipedia POIs — subtle dots */}
-          {wikiPOIs.map(poi => (
+          {wikiPOIs.filter(poi => !hiddenByTile(poi)).map(poi => (
             <Marker key={poi.pageid} position={[poi.lat, poi.lon]} icon={wikiIcon}
               eventHandlers={{ click: () => {
-                setConvPOI(poi)
+                setConvPOI(enrichPOI(poi))
                 setConvOpen(true)
                 engineRef.current?.startConversation()
               }}}>
@@ -471,7 +497,7 @@ export default function FlightView({ flight, prefetchResult, onExit }) {
           {curatedWaypoints.map(wp => (
             <Marker key={wp.id} position={[wp.lat, wp.lon]} icon={waypointIcon(wp.priority)}
               eventHandlers={{ click: () => {
-                setConvPOI({ title: wp.name, extract: wp.hook, lat: wp.lat, lon: wp.lon, ...wp })
+                setConvPOI(enrichPOI({ title: wp.name, lat: wp.lat, lon: wp.lon, ...wp }))
                 setConvOpen(true)
                 engineRef.current?.startConversation()
               }}}>
@@ -485,6 +511,21 @@ export default function FlightView({ flight, prefetchResult, onExit }) {
             </Marker>
           ))}
 
+          {tilePOIs.map(t => (
+            <Marker key={t.id} position={[t.lat, t.lon]} icon={wikiIcon}
+              eventHandlers={{ click: () => {
+                setConvPOI(mergeTileRecord({ id: t.id, title: t.title, lat: t.lat, lon: t.lon, requiresVisualConfirmation: t.visual }, t))
+                setConvOpen(true)
+                engineRef.current?.startConversation()
+              }}}>
+              <Popup className="wp-popup">
+                <strong>{t.title}</strong>
+                <p style={{ margin: '6px 0 0', fontSize: '0.78rem', color: '#a78bfa', cursor: 'pointer' }}>
+                  Ask the guide
+                </p>
+              </Popup>
+            </Marker>
+          ))}
           <Marker position={position} icon={aircraftIcon(isWestbound)} />
         </MapContainer>
       </div>
@@ -603,7 +644,7 @@ export default function FlightView({ flight, prefetchResult, onExit }) {
             <button
               className="wp-path-btn wp-ask-btn"
               onClick={() => {
-                setConvPOI(activePOI)
+                setConvPOI(enrichPOI(activePOI))
                 setConvOpen(true)
                 engineRef.current?.startConversation()
               }}
@@ -620,7 +661,7 @@ export default function FlightView({ flight, prefetchResult, onExit }) {
                   key={i}
                   className="wp-path-btn"
                   onClick={() => {
-                    setConvPOI(activePOI)
+                    setConvPOI(enrichPOI(activePOI))
                     setConvOpen(true)
                     engineRef.current?.startConversation()
                   }}
@@ -657,6 +698,8 @@ export default function FlightView({ flight, prefetchResult, onExit }) {
       {convOpen && (
         <ConversationPanel
           poi={convPOI}
+          profile={anxietyLevel}
+          seatSide={seatSide}
           position={{ lat: position[0], lon: position[1], altitudeFt, heading }}
           corridor={isWestbound ? 'DEN-SEA' : 'SEA-DEN'}
           onClose={() => {

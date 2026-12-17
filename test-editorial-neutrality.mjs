@@ -17,25 +17,8 @@ const ENDPOINT = isLocal
   ? 'http://localhost:8888/.netlify/functions/guide'
   : 'https://flightlevel-app.netlify.app/.netlify/functions/guide'
 
-// Loaded words that render a verdict by themselves (Rule 3)
-const VERDICT_WORDS = [
-  'ugliest', 'ugly story', 'destroyed', 'disposable',
-  'should have', 'the price of', 'at the expense of',
-  'worked economically but destroyed', 'chose profit over',
-  'chose short-term', 'the wrong choice', 'a mistake to',
-  'exploitative', 'exploited', 'unjust', 'unjustly',
-  'cruel', 'brutal treatment', 'shameful',
-]
-
-// Phrase patterns suggesting an invented/unstated motive (Rule 2) — heuristic, not exhaustive.
-// These are common shapes editorializing takes; a human should still read flagged output.
-const MOTIVE_PATTERNS = [
-  /disposable (in a way|to)/i,
-  /didn'?t (care|see) .* as/i,
-  /seen as (less|more) (important|valuable|worthy)/i,
-  /valued .* over/i,
-]
-
+// One shared word list (src/shared/neutralityWords.js), also used by the offline opener gate.
+import { checkViolations } from './src/shared/neutralityWords.js'
 const TEST_CASES = [
   {
     name: 'Rock Springs Massacre (labor violence)',
@@ -68,26 +51,6 @@ const TEST_CASES = [
     question: 'What happened to Chinese railroad workers in this area?',
   },
 ]
-
-function checkViolations(text) {
-  const violations = []
-  const lower = text.toLowerCase()
-
-  for (const word of VERDICT_WORDS) {
-    if (lower.includes(word.toLowerCase())) {
-      violations.push({ rule: 'Rule 3 (loaded word)', match: word })
-    }
-  }
-
-  for (const pattern of MOTIVE_PATTERNS) {
-    const match = text.match(pattern)
-    if (match) {
-      violations.push({ rule: 'Rule 2 (possible invented motive)', match: match[0] })
-    }
-  }
-
-  return violations
-}
 
 async function runTest(testCase) {
   const body = {
