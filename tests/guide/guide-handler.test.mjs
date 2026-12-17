@@ -11,7 +11,7 @@ const OPEN = [{ role: 'user', content: 'Tell me about Dixie Airport.' }]
 const poi = (extra = {}) => ({ title: 'Dixie Airport', lat: 45.5207, lon: -115.5176, requiresVisualConfirmation: false, ...extra })
 const req = (p, messages = OPEN, position) => ({ messages, context: { poi: p, ...(position ? { position } : {}), corridor: 'SEA-DEN' } })
 
-// The two spec alignment edits that legitimately change the thin-mode prompt.
+// The spec alignment edits and the Dixie-sentence removal that legitimately change the thin-mode prompt.
 const PAIR_1 = [
   'Use your own knowledge of geology, geography, and natural history, limited by the NO INVENTED SPECIFICS rule below.',
   "Use only the POI's name, its coordinates, and the Verified facts supplied in the flight context, plus the general terrain at the coordinates where you are certain of it, limited by the NO INVENTED SPECIFICS rule below.",
@@ -19,10 +19,11 @@ const PAIR_1 = [
 const RULE_5 = 'Rule 5: Source scale and certainty. State a fact at the scale and certainty its source gives. A contested claim stays contested, an estimate stays an estimate, and a range stays a range. A motive connective ("because", "in order to", "so that", "intended to") requires a documented motive, per Rule 2.'
 const PAIR_2 = ['Trust the passenger to form their own judgment.', `${RULE_5}\n\nTrust the passenger to form their own judgment.`]
 
-test('thin mode: system prompt equals HEAD with only the two spec alignment pairs applied', async () => {
+const PAIR_3 = [' Do not mention anything about other places named Dixie or similar.', '']
+test('thin mode: system prompt equals HEAD with only the spec alignment pairs and the Dixie removal applied', async () => {
   const before = await invoke(head, req(poi()))
   const after = await invoke(current, req(poi()))
-  const expected = before.anthropicRequest.body.system.replace(PAIR_1[0], PAIR_1[1]).replace(PAIR_2[0], PAIR_2[1])
+  const expected = before.anthropicRequest.body.system.replace(PAIR_1[0], PAIR_1[1]).replace(PAIR_2[0], PAIR_2[1]).replace(PAIR_3[0], PAIR_3[1])
   assert.notEqual(expected, before.anthropicRequest.body.system)
   assert.equal(after.anthropicRequest.body.system, expected)
 })
